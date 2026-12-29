@@ -3,7 +3,7 @@ import os, sqlite3, hashlib, re, secrets, time, json, shutil, threading, tempfil
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, HTMLResponse
+from fastapi.responses import JSONResponse, HTMLResponse, FileResponse
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -206,14 +206,18 @@ async def security_middleware(request: Request, call_next):
         if guard is not None:
             return _security_headers(guard)
         response = await call_next(request)
-    return _security_headers(response)
+    return _security_headers(response, request.url.path)
 
-def _security_headers(response):
+def _security_headers(response, path=""):
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Cache-Control"] = "no-store"
-    response.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    response.headers["Content-Security-Policy"] = (
+        "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+        "img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+        if path == "/" or path.startswith("/static/")
+        else "default-src 'none'; frame-ancestors 'none'")
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return response
 
@@ -512,6 +516,14 @@ def propose_beliefs(conn, ts):
 @app.get("/", response_class=HTMLResponse)
 def root():
     return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.get("/static/app.js")
+def static_app_js():
+    return FileResponse(Path(__file__).parent / "static" / "app.js", media_type="text/javascript")
+
+@app.get("/static/style.css")
+def static_style_css():
+    return FileResponse(Path(__file__).parent / "static" / "style.css", media_type="text/css")
 
 @app.get("/api/health")
 def health(): return {"status": "alive", "service": "Mahd AI Core", "version": "2.4.0"}
