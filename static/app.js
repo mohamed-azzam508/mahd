@@ -6,4 +6,9 @@ $('out').textContent=r.ok?JSON.stringify({total:d.total_experiences,stage:d.stag
 async function feedTest(){const body={source_agent:'owner-test',topic:'اختبار بقاء تجريبي',lesson:'سجل تجريبي غير حساس لإثبات بقاء قاعدة البيانات بعد إعادة النشر والبحث عنه بمصدره.',confidence:.9,evidence:'اختبار موثق بطلب المالك'};
 const r=await fetch('/api/feed',{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':$('key').value},body:JSON.stringify(body)});
 $('out').textContent=JSON.stringify(await r.json(),null,2);stats()}
-document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);stats()});
+async function backupTest(){const h={'X-API-Key':$('key').value};const t0=performance.now();
+const r=await fetch('/api/admin/backup',{method:'POST',headers:h});const b=await r.json();
+if(!r.ok){$('out').textContent=JSON.stringify(b,null,2);return}
+const v=await fetch('/api/admin/backup/verify',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({filename:b.filename})});
+$('out').textContent=JSON.stringify({backup:b,verify:await v.json(),elapsed_ms:Math.round(performance.now()-t0)},null,2)}
+document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);stats()});
