@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مَهد — Mahd</title>
+<style>body{margin:0;font-family:system-ui;background:#07111f;color:#eef6ff}main{max-width:760px;margin:auto;padding:24px}.card{background:#0d1d33;border:1px solid #1e3a5f;border-radius:18px;padding:20px;margin:16px 0}h1{font-size:42px;margin:8px 0}.muted{color:#9fb6cc}input,textarea,button{width:100%;box-sizing:border-box;margin:8px 0;padding:14px;border-radius:12px;border:1px solid #2a4d77;background:#081627;color:#fff;font-size:16px}button{background:#0e7490;border:0;font-weight:700}.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.num{font-size:30px;font-weight:800}pre{white-space:pre-wrap;word-break:break-word}</style></head>
+<body><main><h1>مَهد</h1><p class="muted">نواة ذكاء تنمو بالخبرة. التوحيد مرجعيتها الأولى، والمالك حاميها.</p>
+<section class="card"><h2>الحالة العامة</h2><div id="stats" class="grid">جارٍ التحميل…</div></section>
+<section class="card"><h2>دخول المالك</h2><p class="muted">المفتاح يبقى في هذه الصفحة فقط ولا يُحفظ.</p>
+<input id="key" type="password" autocomplete="off" placeholder="مفتاح المالك">
+<button onclick="loadState()">عرض الذاكرة</button>
+<button onclick="feedTest()">إرسال سجل اختبار البقاء</button>
+<pre id="out"></pre></section></main>
+<script>
+const $=id=>document.getElementById(id);
+async function stats(){const r=await fetch('/api/public/stats');const d=await r.json();
+$('stats').innerHTML=[['التجارب',d.total_experiences],['المرحلة',d.stage],['المستوى',d.level],['الادعاءات',d.claims_total],['المفاهيم',d.concepts_total],['المعتقدات',d.beliefs_total]].map(x=>`<div><div class="num">${x[1]}</div><div class="muted">${x[0]}</div></div>`).join('')}
+async function loadState(){const r=await fetch('/api/state',{headers:{'X-API-Key':$('key').value}});const d=await r.json();
+$('out').textContent=r.ok?JSON.stringify({total:d.total_experiences,stage:d.stage,level:d.level,experiences:d.experiences.map(e=>({id:e.id,topic:e.topic,status:e.status}))},null,2):JSON.stringify(d,null,2)}
+async function feedTest(){const body={source_agent:'owner-test',topic:'اختبار بقاء تجريبي',lesson:'سجل تجريبي غير حساس لإثبات بقاء قاعدة البيانات بعد إعادة النشر والبحث عنه بمصدره.',confidence:.9,evidence:'اختبار موثق بطلب المالك'};
+const r=await fetch('/api/feed',{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':$('key').value},body:JSON.stringify(body)});
+$('out').textContent=JSON.stringify(await r.json(),null,2);stats()}
+stats();
+</script></body></html>
