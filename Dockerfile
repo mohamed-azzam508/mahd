@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && chmod 700 /data /data/backups
 COPY main.py .
 COPY core ./core
+COPY static ./static
 COPY docker-entrypoint.py /usr/local/bin/docker-entrypoint.py
 RUN chmod 555 /usr/local/bin/docker-entrypoint.py
 # No USER directive: a freshly mounted Railway volume hides the image's

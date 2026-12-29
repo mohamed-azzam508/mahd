@@ -3,7 +3,8 @@ import os, sqlite3, hashlib, re, secrets, time, json, shutil, threading, tempfil
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, HTMLResponse
+from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import exchange as exchange_engine
@@ -508,8 +509,12 @@ def propose_beliefs(conn, ts):
         created.append(cur.lastrowid)
     return created
 
-@app.get("/")
-def root(): return {"status": "alive", "service": "Mahd AI Core", "version": "2.4.0"}
+@app.get("/", response_class=HTMLResponse)
+def root():
+    return (Path(__file__).parent / "static" / "index.html").read_text(encoding="utf-8")
+
+@app.get("/api/health")
+def health(): return {"status": "alive", "service": "Mahd AI Core", "version": "2.4.0"}
 
 @app.get("/api/public/stats")
 def public_stats():
