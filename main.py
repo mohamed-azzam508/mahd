@@ -1,10 +1,10 @@
 from contextlib import asynccontextmanager
-import os, sqlite3, hashlib, re, secrets, time, json, shutil, threading, tempfile
+import os, sqlite3, hashlib, re, secrets, time, json, shutil, threading, tempfile, uuid
 from datetime import datetime, timezone, timedelta
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core import exchange as exchange_engine
 from core import reasoning as reasoning_engine
@@ -110,6 +110,26 @@ def _owner_guard(request):
         slot = owner_security.match_owner_key(request.headers.get("x-api-key"))
         sensitive = request.method == "POST"
         if slot is None:
+            supplied = request.headers.get("x-api-key")
+            agent_row = None
+            if supplied:
+                agent_row = conn.execute(
+                    "SELECT name FROM agents WHERE key_hash=? AND active=1 "
+                    "AND key_revoked_at IS NULL", (sha(supplied),)).fetchone()
+            if agent_row:
+                # A valid agent/consultant key is authenticated but not owner:
+                # deny without counting it as an owner-password guessing attempt.
+                record_decision(conn, agent_row["name"],
+                                f"{request.method} {request.url.path}",
+                                request.url.path, "deny", "owner_only")
+                log(conn, agent_row["name"], "authorization_denied",
+                    f"owner_only:{request.method} {request.url.path}")
+                conn.commit()
+                return JSONResponse(status_code=403,
+                                    content={"detail": "Owner key required"})
+            record_decision(conn, "unknown",
+                            f"{request.method} {request.url.path}",
+                            request.url.path, "deny", "invalid_owner_key")
             failure = owner_security.register_owner_failure(
                 conn, f"bad owner key on {request.method} {request.url.path}")
             incident_engine.record_signal(
@@ -145,6 +165,8 @@ def _owner_guard(request):
                 return JSONResponse(status_code=status, content={
                     "detail": "Valid X-Owner-TOTP second factor required for this operation",
                     "reason": reason})
+        record_decision(conn, "owner", f"{request.method} {request.url.path}",
+                        request.url.path, "allow", "owner_key")
         owner_security.register_owner_success(conn)
         if sensitive or slot == "next":
             log(conn, "owner", "owner_auth",
@@ -253,6 +275,12 @@ def db():
     CREATE TABLE IF NOT EXISTS backups(id INTEGER PRIMARY KEY AUTOINCREMENT,
       filename TEXT, sha256 TEXT, size_bytes INTEGER, integrity TEXT,
       created_by TEXT, created_at TEXT);
+    CREATE TABLE IF NOT EXISTS authorization_decisions(
+      id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, actor TEXT,
+      action TEXT, resource TEXT, decision TEXT, reason TEXT,
+      policy_version TEXT, created_at TEXT);
+    CREATE INDEX IF NOT EXISTS idx_authz_actor_time
+      ON authorization_decisions(actor, created_at);
     """)
     agent_cols = {r["name"] for r in conn.execute("PRAGMA table_info(agents)").fetchall()}
     for col, ddl in (("key_expires_at", "TEXT"), ("key_revoked_at", "TEXT"),
@@ -276,6 +304,63 @@ def event(conn, kind, message, exp_id=None):
     conn.execute("INSERT INTO memory_events(kind,message,experience_id,created_at) VALUES(?,?,?,?)",
                  (kind, message, exp_id, now()))
 
+POLICY_VERSION = "part11-v1"
+AGENT_PERMISSIONS = {"feed", "ask", "own_tasks", "consultant", "query_memory"}
+DEFAULT_AGENT_PERMISSIONS = ("feed", "ask", "own_tasks")
+
+def record_decision(conn, actor, action, resource, decision, reason):
+    """Authorization audit without secrets or private content (Part 11)."""
+    request_id = uuid.uuid4().hex
+    conn.execute(
+        """INSERT INTO authorization_decisions
+           (request_id,actor,action,resource,decision,reason,policy_version,created_at)
+           VALUES(?,?,?,?,?,?,?,?)""",
+        (request_id, actor, action, resource, decision, reason,
+         POLICY_VERSION, now()))
+    return request_id
+
+def agent_permissions(conn, agent_id):
+    return {r["permission"] for r in conn.execute(
+        "SELECT permission FROM agent_permissions WHERE agent_id=?",
+        (agent_id,)).fetchall()}
+
+def validate_permissions(permissions):
+    perms = list(dict.fromkeys(permissions or []))
+    unknown = sorted(set(perms) - AGENT_PERMISSIONS)
+    if unknown:
+        raise HTTPException(status_code=422,
+                            detail=f"Unknown permissions: {', '.join(unknown)}")
+    if "consultant" in perms and set(perms) & {"feed", "own_tasks", "query_memory"}:
+        raise HTTPException(
+            status_code=422,
+            detail="Consultant is read/discussion-only and cannot hold feed, own_tasks, or query_memory")
+    return perms
+
+def require_permission(conn, actor, agent, allowed, action, resource, write=False):
+    """Server-side function authorization; identity/permissions never from body."""
+    if actor == "owner" and agent is None:
+        record_decision(conn, actor, action, resource, "allow", "owner")
+        return {"owner"}
+    perms = agent_permissions(conn, agent["id"]) if agent else set()
+    if write and "consultant" in perms:
+        record_decision(conn, actor, action, resource, "deny",
+                        "consultant_read_only")
+        log(conn, actor, "authorization_denied", f"{action}:{resource}:consultant_read_only")
+        conn.commit()
+        raise HTTPException(status_code=403,
+                            detail="Consultant permission is read/discussion-only")
+    if not perms.intersection(allowed):
+        record_decision(conn, actor, action, resource, "deny",
+                        "missing_permission:" + "|".join(allowed))
+        log(conn, actor, "authorization_denied",
+            f"{action}:{resource}:missing_permission")
+        conn.commit()
+        raise HTTPException(status_code=403,
+                            detail="Missing required permission: " + " or ".join(allowed))
+    record_decision(conn, actor, action, resource, "allow",
+                    "permission:" + ",".join(sorted(perms.intersection(allowed))))
+    return perms
+
 def enforce_rate(conn, actor, route, env_name, default_limit, window_seconds=3600):
     """Persistent per-actor, per-route rate limit (survives restarts)."""
     limit = int(os.getenv(env_name, str(default_limit)))
@@ -294,6 +379,7 @@ def enforce_rate(conn, actor, route, env_name, default_limit, window_seconds=360
     conn.commit()  # release the write lock even if the request later fails
 
 class Feed(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     source_agent: str = Field(min_length=2, max_length=100)
     topic: str = Field(min_length=2, max_length=150)
     lesson: str = Field(min_length=5, max_length=2000)
@@ -301,10 +387,17 @@ class Feed(BaseModel):
     evidence: str | None = None
 
 class AgentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=2, max_length=100)
     ttl_days: int | None = Field(default=None, ge=1, le=3650)
+    permissions: list[str] | None = None
+
+class PermissionsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    permissions: list[str]
 
 class RotateKeyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     ttl_days: int | None = Field(default=None, ge=1, le=3650)
 
 def key_expiry(ttl_days):
@@ -420,20 +513,63 @@ def public_stats():
     return {"total_experiences": total, "stage": stage, "level": (total // 5) + 1,
             "claims_total": claims, "concepts_total": concepts, "beliefs_total": beliefs}
 
+@app.get("/api/agents")
+def list_agents(x_api_key: str | None = Header(default=None)):
+    require_owner(x_api_key); conn = db()
+    rows = conn.execute(
+        "SELECT id,name,active,created_at,key_expires_at,key_revoked_at,key_version "
+        "FROM agents ORDER BY id").fetchall()
+    agents = []
+    for row in rows:
+        item = dict(row)
+        item["permissions"] = sorted(agent_permissions(conn, row["id"]))
+        agents.append(item)
+    conn.close()
+    return {"agents": agents}
+
 @app.post("/api/agents")
 def create_agent(item: AgentIn, x_api_key: str | None = Header(default=None)):
     require_owner(x_api_key)
+    permissions = validate_permissions(
+        list(DEFAULT_AGENT_PERMISSIONS) if item.permissions is None else item.permissions)
     key = "mahd_" + secrets.token_urlsafe(24)
     expires = key_expiry(item.ttl_days)
     conn = db()
     try:
-        conn.execute("INSERT INTO agents(name,key_hash,created_at,key_expires_at) VALUES(?,?,?,?)",
+        cur = conn.execute("INSERT INTO agents(name,key_hash,created_at,key_expires_at) VALUES(?,?,?,?)",
                      (item.name, sha(key), now(), expires))
     except sqlite3.IntegrityError:
         raise HTTPException(status_code=409, detail="Agent already exists")
+    for permission in permissions:
+        conn.execute(
+            "INSERT INTO agent_permissions(agent_id,permission,granted_by,created_at) VALUES(?,?,?,?)",
+            (cur.lastrowid, permission, "owner", now()))
+    record_decision(conn, "owner", "create_agent", f"agent:{item.name}",
+                    "allow", "permissions:" + ",".join(sorted(permissions)))
     log(conn, "owner", "create_agent", item.name); conn.commit(); conn.close()
     return {"agent": item.name, "api_key": key, "expires_at": expires,
+            "permissions": sorted(permissions),
             "note": "احفظ المفتاح الآن، لن يظهر مرة أخرى"}
+
+@app.post("/api/agents/{name}/permissions")
+def set_agent_permissions(name: str, item: PermissionsIn,
+                          x_api_key: str | None = Header(default=None)):
+    require_owner(x_api_key)
+    permissions = validate_permissions(item.permissions)
+    conn = db()
+    row = conn.execute("SELECT id FROM agents WHERE name=?", (name,)).fetchone()
+    if not row: raise HTTPException(status_code=404, detail="Agent not found")
+    conn.execute("DELETE FROM agent_permissions WHERE agent_id=?", (row["id"],))
+    for permission in permissions:
+        conn.execute(
+            "INSERT INTO agent_permissions(agent_id,permission,granted_by,created_at) VALUES(?,?,?,?)",
+            (row["id"], permission, "owner", now()))
+    record_decision(conn, "owner", "set_agent_permissions", f"agent:{name}",
+                    "allow", "permissions:" + ",".join(sorted(permissions)))
+    log(conn, "owner", "set_agent_permissions",
+        f"{name}:{','.join(sorted(permissions))}")
+    conn.commit(); conn.close()
+    return {"agent": name, "permissions": sorted(permissions)}
 
 @app.post("/api/agents/{name}/disable")
 def disable_agent(name: str, x_api_key: str | None = Header(default=None)):
@@ -473,15 +609,21 @@ def revoke_agent_key(name: str, x_api_key: str | None = Header(default=None)):
 @app.post("/api/feed")
 def feed(item: Feed, x_api_key: str | None = Header(default=None)):
     conn = db(); actor, agent = auth_agent(conn, x_api_key)
+    require_permission(conn, actor, agent, ("feed",), "feed", "experience:new",
+                       write=True)
     enforce_rate(conn, actor, "POST /api/feed", "MAHD_RATE_FEED_PER_HOUR", 60)
     ts = now(); content_hash = sha(item.topic + "|" + item.lesson.strip().lower())
     dup = conn.execute("SELECT id FROM experiences WHERE content_hash=?", (content_hash,)).fetchone()
     screening = screen_injection(item.topic + " " + item.lesson)
     injection = screening["suspected"]
-    status = "duplicate" if dup else "quarantine" if (item.confidence < 0.35 or injection) else "accepted"
+    # Agent feed is data for owner review, never direct core entry. Only an
+    # owner feed can be accepted immediately (still subject to screening).
+    status = ("duplicate" if dup else
+              "quarantine" if (agent is not None or item.confidence < 0.35 or injection)
+              else "accepted")
     cur = conn.execute(
         "INSERT INTO experiences(source_agent,topic,lesson,confidence,evidence,created_at,status,content_hash,agent_id) VALUES(?,?,?,?,?,?,?,?,?)",
-        (actor if agent else item.source_agent, item.topic, item.lesson, item.confidence, item.evidence, ts, status,
+        (actor, item.topic, item.lesson, item.confidence, item.evidence, ts, status,
          content_hash, agent["id"] if agent else None))
     exp_id = cur.lastrowid
     if agent:
@@ -496,7 +638,8 @@ def feed(item: Feed, x_api_key: str | None = Header(default=None)):
     elif status == "quarantine":
         event(conn, "quarantine", "وضعت تجربة في الحجر لمراجعة المالك.", exp_id)
         incident_engine.mark_contamination(conn, exp_id,
-            "حجر عند الاستقبال: " + ("اشتباه حقن تعليمات" if injection else "ثقة منخفضة"),
+            "حجر عند الاستقبال: " + ("اشتباه حقن تعليمات" if injection else
+             "تغذية وكيل بانتظار اعتماد المالك" if agent else "ثقة منخفضة"),
             actor=actor)
         incident_engine.check_quarantine_spike(conn, actor)
     elif status == "duplicate":
@@ -571,16 +714,19 @@ def state(limit: int = Query(default=50, ge=1, le=500),
 
 # ---------- Cognitive & Exchange Engine v0.1 ----------
 class ExchangeTaskIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     to_agent: str = Field(min_length=2, max_length=100)
     question: str = Field(min_length=3, max_length=2000)
     context: str | None = None
 
 class ExchangeReplyIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     answer: str = Field(min_length=2, max_length=4000)
     evidence: str | None = None
     stance: str = Field(default="answer", pattern="^(answer|objection|clarification_request)$")
 
 class AskIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=3, max_length=2000)
 
 class ToolRunIn(BaseModel):
@@ -589,6 +735,8 @@ class ToolRunIn(BaseModel):
 @app.post("/api/exchange/tasks")
 def exchange_create(item: ExchangeTaskIn, x_api_key: str | None = Header(default=None)):
     conn = db(); actor, agent = auth_agent(conn, x_api_key)
+    require_permission(conn, actor, agent, ("own_tasks",),
+                       "exchange_create_task", "exchange_task:new", write=True)
     enforce_rate(conn, actor, "POST /api/exchange/tasks", "MAHD_RATE_EXCHANGE_TASKS_PER_HOUR", 30)
     # Agents may only address Mahd; Mahd/owner may address any agent.
     to = item.to_agent if actor == "owner" else "mahd"
@@ -599,18 +747,31 @@ def exchange_create(item: ExchangeTaskIn, x_api_key: str | None = Header(default
 @app.get("/api/exchange/tasks/inbox")
 def exchange_inbox(x_api_key: str | None = Header(default=None)):
     conn = db(); actor, agent = auth_agent(conn, x_api_key)
+    require_permission(conn, actor, agent, ("own_tasks",),
+                       "exchange_inbox", "exchange_task:own")
     tasks = exchange_engine.inbox(conn, actor, actor == "owner")
-    conn.close()
+    conn.commit(); conn.close()
     return {"actor": actor, "tasks": tasks}
 
 @app.post("/api/exchange/tasks/{task_id}/reply")
 def exchange_reply(task_id: int, item: ExchangeReplyIn, x_api_key: str | None = Header(default=None)):
     conn = db(); actor, agent = auth_agent(conn, x_api_key)
+    require_permission(conn, actor, agent, ("own_tasks",),
+                       "exchange_reply", f"exchange_task:{task_id}", write=True)
     enforce_rate(conn, actor, "POST /api/exchange/tasks/reply", "MAHD_RATE_EXCHANGE_REPLY_PER_HOUR", 60)
     result = exchange_engine.reply(conn, task_id, actor, agent["id"] if agent else None,
                                    item.answer, item.evidence, item.stance)
-    if result["status"] == "not_found": raise HTTPException(status_code=404, detail="Task not found")
-    if result["status"] == "forbidden": raise HTTPException(status_code=403, detail="Task is not addressed to you")
+    if result["status"] == "not_found":
+        record_decision(conn, actor, "exchange_reply", f"exchange_task:{task_id}",
+                        "deny", "not_found"); conn.commit(); conn.close()
+        raise HTTPException(status_code=404, detail="Task not found")
+    if result["status"] == "forbidden":
+        record_decision(conn, actor, "exchange_reply", f"exchange_task:{task_id}",
+                        "deny", "object_not_owned")
+        log(conn, actor, "authorization_denied",
+            f"exchange_reply:exchange_task:{task_id}:object_not_owned")
+        conn.commit(); conn.close()
+        raise HTTPException(status_code=403, detail="Task is not addressed to you")
     log(conn, actor, "exchange_reply", f"{task_id}:{result['status']}")
     conn.commit(); conn.close()
     return result
@@ -618,6 +779,8 @@ def exchange_reply(task_id: int, item: ExchangeReplyIn, x_api_key: str | None = 
 @app.post("/api/exchange/ask")
 def exchange_ask(item: AskIn, x_api_key: str | None = Header(default=None)):
     conn = db(); actor, agent = auth_agent(conn, x_api_key)
+    require_permission(conn, actor, agent, ("ask", "consultant"),
+                       "exchange_ask", "mahd:discussion")
     enforce_rate(conn, actor, "POST /api/exchange/ask", "MAHD_RATE_EXCHANGE_ASK_PER_HOUR", 60)
     result = exchange_engine.ask_mahd(conn, actor, agent["id"] if agent else None, item.question)
     log(conn, actor, "exchange_ask", f"disclosed={result['disclosed']}")
