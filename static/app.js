@@ -11,4 +11,9 @@ const r=await fetch('/api/admin/backup',{method:'POST',headers:h});const b=await
 if(!r.ok){$('out').textContent=JSON.stringify(b,null,2);return}
 const v=await fetch('/api/admin/backup/verify',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({filename:b.filename})});
 $('out').textContent=JSON.stringify({backup:b,verify:await v.json(),elapsed_ms:Math.round(performance.now()-t0)},null,2)}
-document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);stats()});
+async function restoreTest(){const h={'X-API-Key':$('key').value};
+const r=await fetch('/api/admin/backups',{headers:h});const d=await r.json();
+if(!r.ok||!d.backups.length){$('out').textContent=JSON.stringify(d,null,2);return}
+const v=await fetch('/api/admin/backup/restore-test',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({filename:d.backups[0].filename})});
+$('out').textContent=JSON.stringify(await v.json(),null,2)}
+document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);stats()});
