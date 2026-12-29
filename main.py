@@ -1073,6 +1073,36 @@ def admin_backup_verify(item: BackupVerifyIn, x_api_key: str | None = Header(def
     return {"filename": filename, "encrypted": backup_crypto.is_encrypted_name(filename),
             "plaintext_sha256": hashlib.sha256(plaintext).hexdigest(), **info}
 
+@app.post("/api/admin/backup/restore-test")
+def admin_backup_restore_test(item: BackupVerifyIn, x_api_key: str | None = Header(default=None)):
+    """Isolated functional restore exercise; live DB is never touched."""
+    require_owner(x_api_key)
+    started = time.time()
+    filename, plaintext = _load_backup_plaintext(item.filename)
+    info = _verify_plaintext(plaintext)
+    fd, tmp_path = tempfile.mkstemp(suffix=".db")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(plaintext)
+        conn = sqlite3.connect(f"file:{tmp_path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+        try:
+            found = conn.execute(
+                "SELECT id,topic,source_agent,status FROM experiences "
+                "WHERE topic LIKE ? ORDER BY id LIMIT 5", ("%اختبار بقاء%",)).fetchall()
+            total = conn.execute(
+                "SELECT COUNT(*) c FROM experiences WHERE status='accepted'").fetchone()["c"]
+        finally:
+            conn.close()
+    finally:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+    return {"filename": filename, "isolated": True, "live_db_touched": False,
+            "integrity": info["integrity"], "counts": info["counts"],
+            "accepted_experiences": total,
+            "search_found": [dict(r) for r in found],
+            "elapsed_ms": round((time.time() - started) * 1000)}
+
 @app.post("/api/admin/backup/restore")
 def admin_backup_restore(item: BackupVerifyIn, x_api_key: str | None = Header(default=None)):
     """Restore a verified backup into the live DB.
