@@ -17,7 +17,7 @@ if(!r.ok||!d.backups.length){$('out').textContent=JSON.stringify(d,null,2);retur
 const v=await fetch('/api/admin/backup/restore-test',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({filename:d.backups[0].filename})});
 $('out').textContent=JSON.stringify(await v.json(),null,2)}
 async function call(path,method,key,body){const r=await fetch(path,{method,headers:{'X-API-Key':key,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});let d;try{d=await r.json()}catch{d={}}return{status:r.status,data:d}}
-async function abTest(){const owner=$('key').value,suffix=Date.now(),aName='test-a-'+suffix,bName='test-b-'+suffix,perms=['feed','ask','own_tasks'];
+async function abTest(){$('out').textContent='جارٍ اختبار A/B…';try{const owner=$('key').value,suffix=Date.now(),aName='test-a-'+suffix,bName='test-b-'+suffix,perms=['feed','ask','own_tasks'];
 const a=await call('/api/agents','POST',owner,{name:aName,ttl_days:1,permissions:perms});
 const b=await call('/api/agents','POST',owner,{name:bName,ttl_days:1,permissions:perms});
 if(a.status!==200||b.status!==200){$('out').textContent=JSON.stringify({create_a:a.status,create_b:b.status},null,2);return}
@@ -28,5 +28,5 @@ const feed=await call('/api/feed','POST',a.data.api_key,{source_agent:aName,topi
 const agentApprove=await call('/api/approve/'+feed.data.id,'POST',a.data.api_key);
 const agentState=await call('/api/state','GET',a.data.api_key);
 await call('/api/agents/'+aName+'/disable','POST',owner);await call('/api/agents/'+bName+'/disable','POST',owner);
-$('out').textContent=JSON.stringify({agents_created:[aName,bName],task_id:task.data.task_id,own_inbox_status:ownInbox.status,own_inbox_tasks:(ownInbox.data.tasks||[]).length,cross_reply_status:crossReply.status,agent_feed_status:feed.data.status,agent_feed_id:feed.data.id,agent_approve_status:agentApprove.status,agent_state_status:agentState.status,agents_disabled:true},null,2);stats()}
+$('out').textContent=JSON.stringify({agents_created:[aName,bName],task_id:task.data.task_id,own_inbox_status:ownInbox.status,own_inbox_tasks:(ownInbox.data.tasks||[]).length,cross_reply_status:crossReply.status,agent_feed_status:feed.data.status,agent_feed_id:feed.data.id,agent_approve_status:agentApprove.status,agent_state_status:agentState.status,agents_disabled:true},null,2);stats()}catch(e){$('out').textContent='خطأ في اختبار A/B: '+e.message}}
 document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);$('abTest').addEventListener('click',abTest);stats()});
