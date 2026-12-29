@@ -95,6 +95,11 @@ def ensure_agent(conn):
         _audit(conn, "mahd", "chatgpt_agent_registered",
                "keyless outbound-only assistant agent")
         row = conn.execute("SELECT * FROM agents WHERE id=?", (cur.lastrowid,)).fetchone()
+    for permission in ("feed", "ask", "own_tasks"):
+        conn.execute(
+            """INSERT OR IGNORE INTO agent_permissions
+               (agent_id,permission,granted_by,created_at) VALUES(?,?,?,?)""",
+            (row["id"], permission, "owner-policy", now()))
     return row
 
 

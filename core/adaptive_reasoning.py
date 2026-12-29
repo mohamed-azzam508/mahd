@@ -62,7 +62,10 @@ def run_adaptive(conn, question, actor="owner", ask_agents=True,
                     disagreements.append([a["id"], b["id"]])
         if gaps and ask_agents and round_no == 1:
             agents = conn.execute(
-                "SELECT name FROM agents WHERE active=1 AND name<>? LIMIT 5",
+                """SELECT a.name FROM agents a
+                   JOIN agent_permissions p ON p.agent_id=a.id
+                   WHERE a.active=1 AND a.name<>? AND p.permission='own_tasks'
+                   LIMIT 5""",
                 (CHATGPT_AGENT,)).fetchall()
             for ag in agents:
                 tid = create_task(conn, "mahd", ag["name"], question,
