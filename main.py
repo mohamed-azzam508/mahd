@@ -95,6 +95,11 @@ def _owner_guard(request):
         return None
     if not owner_security.owner_keys():
         return None
+    if not request.headers.get("x-api-key"):
+        # Reject unauthenticated owner-route requests (e.g. /api/state
+        # without a key) before touching the database at all, so a
+        # missing/unwritable DB can never turn a 403 into a 500.
+        return JSONResponse(status_code=403, content={"detail": "Owner key required"})
     conn = db()
     try:
         remaining = owner_security.lock_remaining_seconds(conn)
@@ -216,6 +221,13 @@ def sha(s): return hashlib.sha256(s.encode()).hexdigest()
 
 def db():
     path = db_path()
+    # Ensure the parent directory exists (e.g. a fresh Railway Volume
+    # mounted at /data, or DB_PATH=/data/sub/mahd.db): sqlite cannot
+    # create missing directories and fails with "unable to open
+    # database file". Plain filenames and :memory: need nothing.
+    if path and path != ":memory:" and not path.startswith("file:"):
+        parent = os.path.dirname(os.path.abspath(path))
+        os.makedirs(parent, exist_ok=True)
     # Backup an existing DB once before applying additive migrations.
     if os.path.exists(path) and not getattr(db, "_backed_up", False):
         probe = sqlite3.connect(path)
@@ -502,12 +514,14 @@ def root(): return {"status": "alive", "service": "Mahd AI Core", "version": "2.
 @app.get("/api/public/stats")
 def public_stats():
     """Aggregate numbers only; no memory content leaves through here."""
-    conn = db()
-    total = conn.execute("SELECT COUNT(*) c FROM experiences WHERE status='accepted'").fetchone()["c"]
-    claims = conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"]
-    concepts = conn.execute("SELECT COUNT(*) c FROM concepts").fetchone()["c"]
-    beliefs = conn.execute("SELECT COUNT(*) c FROM beliefs WHERE status='active'").fetchone()["c"]
-    conn.close()
+    conn = db()  # creates parent dir + schema, so a fresh DB reads as zeros
+    try:
+        total = conn.execute("SELECT COUNT(*) c FROM experiences WHERE status='accepted'").fetchone()["c"]
+        claims = conn.execute("SELECT COUNT(*) c FROM claims").fetchone()["c"]
+        concepts = conn.execute("SELECT COUNT(*) c FROM concepts").fetchone()["c"]
+        beliefs = conn.execute("SELECT COUNT(*) c FROM beliefs WHERE status='active'").fetchone()["c"]
+    finally:
+        conn.close()
     stage = ("وليد (Newborn)" if total < 5 else "فضولي (Curious)" if total < 20
              else "متعلّم (Learner)" if total < 50 else "واعٍ متنامٍ (Evolving)")
     return {"total_experiences": total, "stage": stage, "level": (total // 5) + 1,
