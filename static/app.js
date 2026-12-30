@@ -57,4 +57,9 @@ results.audit_has_deny=(audit.data.decisions||[]).some(d=>d.decision==='deny');
 await call('/api/agents/'+aName+'/disable','POST',owner);await call('/api/agents/'+bName+'/disable','POST',owner);await call('/api/agents/'+cName+'/disable','POST',owner);
 results.agents_disabled=true;results.rate_limit_live='NOT TESTED';
 $('out').textContent=JSON.stringify(results,null,2);stats()}catch(e){$('out').textContent='خطأ في الاختبار الشامل: '+e.message}}
-document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);$('abTest').addEventListener('click',abTest);$('fullTest').addEventListener('click',fullTest);stats()});
+async function rateTest(){$('out').textContent='جارٍ اختبار حد المعدل الحي…';try{const owner=$('key').value.trim(),name='rate-'+Date.now();
+const a=await call('/api/agents','POST',owner,{name,ttl_days:1,permissions:['feed']});
+let last=0,attempts=0;for(let i=1;i<=70;i++){attempts=i;const r=await call('/api/feed','POST',a.data.api_key,{source_agent:name,topic:'اختبار حد معدل '+i,lesson:'محاولة تغذية تجريبية لقياس حد المعدل الحي.',confidence:.9,evidence:'اختبار معدل'});last=r.status;if(last===429)break}
+await call('/api/agents/'+name+'/disable','POST',owner);
+$('out').textContent=JSON.stringify({agent:name,attempts,last_status:last,rate_limit_live:last===429?'PASS':'NOT PROVEN',agent_disabled:true},null,2);stats()}catch(e){$('out').textContent='خطأ في اختبار حد المعدل: '+e.message}}
+document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);$('abTest').addEventListener('click',abTest);$('fullTest').addEventListener('click',fullTest);$('rateTest').addEventListener('click',rateTest);stats()});
