@@ -1020,6 +1020,15 @@ def _create_backup(conn, created_by="owner"):
             "size_bytes": size, "integrity": info["integrity"],
             "tables": info["tables"], "counts": info["counts"]}
 
+@app.get("/api/admin/authorization-decisions")
+def admin_authorization_decisions(x_api_key: str | None = Header(default=None)):
+    require_owner(x_api_key); conn = db()
+    rows = conn.execute(
+        "SELECT request_id,actor,action,resource,decision,reason,policy_version,created_at "
+        "FROM authorization_decisions ORDER BY id DESC LIMIT 100").fetchall()
+    conn.close()
+    return {"decisions": [dict(r) for r in rows]}
+
 @app.post("/api/admin/backup")
 def admin_backup(x_api_key: str | None = Header(default=None)):
     require_owner(x_api_key)
