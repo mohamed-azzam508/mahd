@@ -29,4 +29,32 @@ const agentApprove=await call('/api/approve/'+feed.data.id,'POST',a.data.api_key
 const agentState=await call('/api/state','GET',a.data.api_key);
 await call('/api/agents/'+aName+'/disable','POST',owner);await call('/api/agents/'+bName+'/disable','POST',owner);
 $('out').textContent=JSON.stringify({agents_created:[aName,bName],task_id:task.data.task_id,own_inbox_status:ownInbox.status,own_inbox_tasks:(ownInbox.data.tasks||[]).length,cross_reply_status:crossReply.status,agent_feed_status:feed.data.status,agent_feed_id:feed.data.id,agent_approve_status:agentApprove.status,agent_state_status:agentState.status,agents_disabled:true},null,2);stats()}catch(e){$('out').textContent='خطأ في اختبار A/B: '+e.message}}
-document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);$('abTest').addEventListener('click',abTest);stats()});
+async function fullTest(){$('out').textContent='جارٍ تشغيل كل اختبارات الحماية…';try{const owner=$('key').value.trim(),suffix=Date.now(),aName='full-a-'+suffix,bName='full-b-'+suffix,cName='full-consultant-'+suffix;
+const before=await call('/api/state','GET',owner);
+const a=await call('/api/agents','POST',owner,{name:aName,ttl_days:1,permissions:['feed','ask','own_tasks']});
+const b=await call('/api/agents','POST',owner,{name:bName,ttl_days:1,permissions:['feed','ask','own_tasks']});
+const c=await call('/api/agents','POST',owner,{name:cName,ttl_days:1,permissions:['consultant']});
+const task=await call('/api/exchange/tasks','POST',owner,{to_agent:aName,question:'مهمة اختبار شامل'});
+const results={
+no_key_state:(await call('/api/state','GET','')).status,
+own_inbox:(await call('/api/exchange/tasks/inbox','GET',a.data.api_key)).status,
+cross_reply:(await call('/api/exchange/tasks/'+task.data.task_id+'/reply','POST',b.data.api_key,{answer:'محاولة متقاطعة'})).status,
+agent_feed:(await call('/api/feed','POST',a.data.api_key,{source_agent:aName,topic:'اختبار شامل حجر',lesson:'تغذية وكيل شاملة يجب أن تدخل الحجر.',confidence:.9,evidence:'اختبار شامل'})).data.status,
+consultant_feed:(await call('/api/feed','POST',c.data.api_key,{source_agent:cName,topic:'محاولة مستشار',lesson:'المستشار لا يكتب في الذاكرة.',confidence:.9})).status,
+agent_create_agent:(await call('/api/agents','POST',a.data.api_key,{name:'evil-'+suffix})).status,
+agent_backup:(await call('/api/admin/backup','POST',a.data.api_key)).status,
+agent_state:(await call('/api/state','GET',a.data.api_key)).status,
+mass_assignment:(await call('/api/feed','POST',owner,{source_agent:'owner',topic:'اختبار حقول',lesson:'حقل إضافي يجب أن يرفض.',confidence:.9,role:'owner'})).status,
+delete_method:(await call('/api/state','DELETE',owner)).status};
+const big=await fetch('/api/feed',{method:'POST',headers:{'Content-Type':'application/json','X-API-Key':owner},body:JSON.stringify({source_agent:'owner',topic:'حجم',lesson:'x'.repeat(70000),confidence:.9})});
+results.oversized_body=big.status;
+const after=await call('/api/state','GET',owner);
+results.accepted_before=before.data.total_experiences;results.accepted_after=after.data.total_experiences;
+results.db_accepted_unchanged=before.data.total_experiences===after.data.total_experiences;
+const audit=await call('/api/admin/authorization-decisions','GET',owner);
+results.audit_status=audit.status;results.audit_decisions=(audit.data.decisions||[]).length;
+results.audit_has_deny=(audit.data.decisions||[]).some(d=>d.decision==='deny');
+await call('/api/agents/'+aName+'/disable','POST',owner);await call('/api/agents/'+bName+'/disable','POST',owner);await call('/api/agents/'+cName+'/disable','POST',owner);
+results.agents_disabled=true;results.rate_limit_live='NOT TESTED';
+$('out').textContent=JSON.stringify(results,null,2);stats()}catch(e){$('out').textContent='خطأ في الاختبار الشامل: '+e.message}}
+document.addEventListener('DOMContentLoaded',()=>{$('load').addEventListener('click',loadState);$('feed').addEventListener('click',feedTest);$('backup').addEventListener('click',backupTest);$('restoreTest').addEventListener('click',restoreTest);$('abTest').addEventListener('click',abTest);$('fullTest').addEventListener('click',fullTest);stats()});
